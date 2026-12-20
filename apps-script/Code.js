@@ -127,7 +127,28 @@ function saveSettings_(settings) { const sh=ensureSheet_(BARUCH_SHEETS.settings,
 function sendMail_(to,subject,body) { MailApp.sendEmail({to:to,subject:subject,body:body,name:'SCM UI Baruch Reports'}); }
 function sendRequestReminder_(id) { const sh=spreadsheet_().getSheetByName(BARUCH_SHEETS.requests), f=sh&&findRow_(sh,1,id); if(!f) throw new Error('Request not found.'); const r=sh.getRange(f.row,1,1,sh.getLastColumn()).getValues()[0], unit=r[2]; const contacts=rows_(BARUCH_SHEETS.contacts).filter(x=>x.values[0]===unit&&x.values[4]===true); if(!contacts.length) throw new Error('No active contact email is listed for '+unit+'.'); contacts.forEach(c=>sendMail_(c.values[2],`Reminder: SCM UI ${r[1]} — ${unit}`,`A reminder to submit the ${r[1].toLowerCase()} for ${unit}.${r[4]?' Deadline: '+r[4]+'.':''}${r[3]?'\n\nReport link: '+r[3]:''}`)); return {sent:contacts.length}; }
 function saveAdminNote_(id,note) { const sh=spreadsheet_().getSheetByName(BARUCH_SHEETS.requests), f=sh&&findRow_(sh,1,id); if(!f) throw new Error('Request not found.'); sh.getRange(f.row,8).setValue(note); return true; }
-function myReports_(email) { return {email:email,submissions:rows_(BARUCH_SHEETS.submissions).filter(x=>String(x.values[5]).toLowerCase()===email).map(x=>({timestamp:x.values[0],type:x.values[2],unit:x.values[3],link:x.values[6],status:x.values[7]})),links:rows_(BARUCH_SHEETS.links).filter(x=>String(x.values[4]).toLowerCase()===email).map(x=>({unit:x.values[1],type:x.values[2],url:x.values[3]})),committees:rows_(BARUCH_SHEETS.committees).filter(x=>String(x.values[3]).toLowerCase()===email).map(x=>({name:x.values[1],programme:x.values[4]}))}; }
+function myReports_(email) {
+  const admin=isAdmin_(email);
+  const contacts=rows_(BARUCH_SHEETS.contacts).filter(x=>String(x.values[2]||'').trim().toLowerCase()===email && x.values[4]===true);
+  const units=[...new Set(contacts.map(x=>String(x.values[0]||'').trim()).filter(Boolean))];
+  const executive=units.length>0;
+  const publicReportType=value=>/committee|one[ -]?time/i.test(String(value||''));
+  const submissions=rows_(BARUCH_SHEETS.submissions).filter(x=>{
+    const unit=String(x.values[3]||'').trim();
+    return admin || (executive && (units.includes(unit)||publicReportType(x.values[2]))) || (!executive && String(x.values[5]||'').trim().toLowerCase()===email);
+  }).map(x=>({timestamp:x.values[0],type:x.values[2],unit:x.values[3],link:x.values[6],status:x.values[7]}));
+  const links=rows_(BARUCH_SHEETS.links).filter(x=>{
+    const unit=String(x.values[1]||'').trim(), type=x.values[2];
+    return admin || (executive && (units.includes(unit)||publicReportType(type))) || (!executive && String(x.values[4]||'').trim().toLowerCase()===email);
+  }).map(x=>({unit:x.values[1],type:x.values[2],url:x.values[3]}));
+  const requests=rows_(BARUCH_SHEETS.requests).filter(x=>{
+    const type=x.values[1], unit=String(x.values[2]||'').trim();
+    return admin || (executive && (units.includes(unit)||publicReportType(type)));
+  }).filter(x=>x.values[3]).map(x=>({unit:x.values[2],type:x.values[1],url:x.values[3],deadline:x.values[4],status:x.values[6]}));
+  const committees=rows_(BARUCH_SHEETS.committees).filter(x=>admin || executive || String(x.values[3]||'').trim().toLowerCase()===email).map(x=>({name:x.values[1],programme:x.values[4]}));
+  const combinedLinks=links.concat(requests.filter(r=>publicReportType(r.type)));
+  return {email:email,role:admin?'admin':executive?'executive':'member',units:admin?BARUCH_UNITS:units,submissions:submissions,links:combinedLinks,committees:committees};
+}
 function submitReport_(p) {
   const props = PropertiesService.getScriptProperties();
   const spreadsheetId = props.getProperty('BARUCH_SPREADSHEET_ID');

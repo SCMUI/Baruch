@@ -15,7 +15,7 @@ Baruch is a React / Next.js static frontend hosted on Cloudflare Pages. A Google
 
 ## Public report history
 
-Submitters can sign in with Google to view submissions matched to their verified email address and links assigned to that email. Weekly submissions are recorded by the Google Form submit trigger. The weekly form URL is the existing SCM UI responder link.
+Members can sign in with Google to view their own submissions. Current executives are identified by an active row in the Contacts sheet and see reports for their listed unit, all committee reports, and all one-time reports. Admin emails are maintained separately in the private `BARUCH_ADMIN_EMAILS` Script Property and can see all records. Weekly submissions are recorded by the Google Form submit trigger. The weekly form URL is the existing SCM UI responder link.
 
 ## Local development
 
