@@ -1,4 +1,4 @@
-export type BaruchRequest = { id: string; type: string; unit: string; link: string; deadline: string; reminders: string; status: string; note?: string };
+export type BaruchRequest = { id: string; type: string; unit: string; link: string; deadline: string; reminders: string; status: string; note?: string; email?: string };
 export type BaruchData = { requests: BaruchRequest[]; submissions: {timestamp: string; requestId: string; type: string; unit: string; name: string; email: string; link: string; status: string}[]; contacts: {unit: string; name: string; email: string; phone: string; active: boolean}[]; committees: {id:string;name:string;head:string;email:string;programme:string;frequency:string;start:string;end:string;status:string}[]; links: {id:string;unit:string;type:string;url:string;owner:string;created:string}[]; settings: Record<string,string>; units: string[] };
 
 export async function getBaruchConfig() {
