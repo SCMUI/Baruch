@@ -1,33 +1,49 @@
 # Baruch — SCM UI reporting
 
-React / Next.js static frontend with a Google Apps Script backend. The frontend can be deployed on Cloudflare Pages free tier; Google Apps Script handles Google Workspace actions and Sheets is the operational record store. SCM UI should own both GitHub and Google assets.
+Baruch is a React / Next.js static frontend hosted on Cloudflare Pages. A Google Apps Script web app in the SCM UI Google account provides authenticated administration, report tracking, contact management, and email reminders. Sheets store metadata and links; report documents stay in SCM UI Drive.
 
-## Local UI
+## Admin actions
+
+- Google sign-in and admin allow-list verification.
+- Create, update, close, delete, and manually remind report requests.
+- Set request deadlines and reminder dates; hourly Apps Script trigger sends due reminders.
+- View report submissions and open their saved links.
+- Import a CSV mailing list, add contacts, and pause or activate recipients.
+- Add/edit/delete committees and report links.
+- Set shared weekly form and Drive folder references.
+- Run one-time sheet/trigger initialization from Settings after Apps Script properties are set.
+
+## Public report history
+
+Submitters can sign in with Google to view submissions matched to their verified email address and links assigned to that email. Weekly submissions are recorded by the Google Form submit trigger. The weekly form URL is the existing SCM UI responder link.
+
+## Local development
 
 ```sh
 npm install
 npm run dev
 ```
 
-## Free hosting plan
+## SCM UI account setup
 
-Deploy this static export to Cloudflare Pages using the SCM UI GitHub repository, build command `npm run build`, output directory `out`. Configure a custom domain only if SCM UI already has one; domain registration is usually paid. Add environment configuration for the Apps Script endpoint before enabling live data.
+The source is ready for the SCM UI account, but the integrations must be connected from that account before the live admin actions can run.
 
-## Data and integrations
+1. In the SCM UI Google account, create/open a Google Sheet for Baruch's operational records. In Apps Script project settings, add these Script Properties:
+   - `BARUCH_SPREADSHEET_ID`: the Sheet ID.
+   - `BARUCH_GOOGLE_CLIENT_ID`: the Google OAuth web client ID.
+   - `BARUCH_ADMIN_EMAILS`: comma-separated current SCM UI admin Google emails.
+   - `BARUCH_WEEKLY_FORM_ID`: the weekly form ID from its edit URL, so Apps Script can install a submission trigger.
+2. Deploy `apps-script/Code.js` as a Google Apps Script web app owned by SCM UI. Execute as the SCM account. The endpoint can be publicly reachable because each data action verifies a Google ID token and checks the admin allow-list server-side. Keep script properties private.
+3. In Cloudflare Pages project `baruch`, add `BARUCH_APPS_SCRIPT_URL` with the deployed `/exec` URL for both Production and Preview. The frontend gets the public OAuth client ID through the Apps Script config response; no tokens or roster data belong in Git.
+4. Configure the Google OAuth client with JavaScript origin `https://baruch-qgw.pages.dev` (and the SCM UI production domain if one is added). Add the current admins as allowed users if the consent screen remains in testing mode.
+5. Sign in to `/admin/` as an allowed admin. Open **Settings → Initialize sheets and reminders** once. This creates the operational tabs and hourly reminder trigger. Set the weekly form and Drive folder URLs in Settings and save.
+6. Import a CSV with columns `Unit,Name,Email,Phone`. Verify all emails before activating the mailing list. Forms that submit directly to a different response sheet should still use the weekly form ID property so its trigger writes Baruch records.
 
-The current screen is a UI prototype. Do not treat its sample data as real SCM UI records. The Apps Script backend is a separate deployable project under `apps-script/`; configure it from the SCM UI owned account, with Google Sheets as source of truth and Drive retaining generated report documents. Configure Forms and templates in Script Properties. Never commit OAuth tokens, private rosters, sheet IDs, or personal contact information.
+## Current implementation limits
 
-## SCM UI reporting defaults
+- PDF roster import is not supported; export or save it as CSV first.
+- Sheets and Drive folder IDs stay in Script Properties and Drive links are stored as references. The app does not move uploaded or generated files.
+- Do not distribute the reporting portal as an active workflow until the SCM UI owner completes the account setup above and verifies the current roster and form trigger.
+- The built-in sample dashboard data has been removed from admin actions; empty data means the connected spreadsheet has no recorded rows yet.
 
-- Weekly unit reports are due Tuesday at 11:59 PM (Africa/Lagos).
-- Weekly reminders are scheduled Thursday and Monday at 9:00 PM (Africa/Lagos), skipping contacts marked submitted for the active reporting cycle.
-- Other report requests and committee reporting schedules are admin-configured.
-- Store both Drive folder IDs in the private Apps Script properties/settings during setup; do not commit them to the repository.
-
-Before activating reminder triggers, complete the Contacts sheet with verified current-tenure email addresses. The supplied roster contains incomplete names and email addresses, so it is not imported as an active mailing list. The current reminder backend is a foundation: weekly cycle IDs need to be assigned consistently when form submissions are connected, and per-request reminder dates need their worker added before those mailings are live.
-
-## Create the weekly Google Form
-
-From the Apps Script project signed in to SCM UI's Google account, run `createWeeklyUnitReportForm()` once and authorize its Google Forms/Sheets access. It creates a new form based on the sample report and logs both public and edit URLs. This session cannot create the form inside the SCM UI account because that requires an authenticated session there. Confirm the new form's wording and ownership before distributing its public URL.
-
-The predecessor SmartReport Generator workflow is credited in the report experience as `Report system by @jesutoniaderibigbe`. Its original files in Downloads were not changed. Baruch adapts its form-submit → formatted Google Doc → PDF → email → Drive archive flow.
+The report workflow is adapted from Jesutoni Aderibigbe's SmartReport Generator and is credited in the UI: report algorithm by `@jesutoniaderibigbe`; report system by `@adeogunoluwakorede`.
