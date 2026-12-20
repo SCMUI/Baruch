@@ -131,6 +131,8 @@ function myReports_(email) {
   const admin=isAdmin_(email);
   const contacts=rows_(BARUCH_SHEETS.contacts).filter(x=>String(x.values[2]||'').trim().toLowerCase()===email && x.values[4]===true);
   const units=[...new Set(contacts.map(x=>String(x.values[0]||'').trim()).filter(Boolean))];
+  const committeeMember=rows_(BARUCH_SHEETS.committees).some(x=>String(x.values[3]||'').trim().toLowerCase()===email && String(x.values[8]||'Active').toLowerCase()==='active');
+  if(!admin && !units.length && !committeeMember) throw new Error('This Google account is not on SCM UI’s approved reporting list. Ask the General Secretary to approve it.');
   const executive=units.length>0;
   const publicReportType=value=>/committee|one[ -]?time/i.test(String(value||''));
   const submissions=rows_(BARUCH_SHEETS.submissions).filter(x=>{
