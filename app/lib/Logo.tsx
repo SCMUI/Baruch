@@ -1,16 +1,18 @@
-\"use client\";
+'use client';
+
 export function showSantaCap(date = new Date()) {
   const m = date.getMonth(); // 0=Jan, 11=Dec
   const d = date.getDate();
-  return m === 11 && d <= 28; // show through Dec 28
+  return m === 11 && d <= 28; // Dec 1-28
 }
+
 export function LogoMark({src='/scm-ui-logo.png', alt='SCM UI logo', className='', imgClassName='', size=40}:{src?:string;alt?:string;className?:string;imgClassName?:string;size?:number}) {
   const santa = showSantaCap();
   return (
-    <span className={logo-wrap } style={{width:size,height:size}}>
-      <img src={src} alt={alt} className={imgClassName} style={{width:'100%',height:'100%',objectFit:'cover',borderRadius:'inherit'}} />
+    <span className={`logo-wrap ${className}`.trim()} style={{width:size,height:size,position:'relative',display:'inline-block',overflow:'visible'}}>
+      <img src={src} alt={alt} className={imgClassName} style={{width:'100%',height:'100%',objectFit:'cover',borderRadius:'inherit',display:'block'}} />
       {santa && (
-        <svg className="santa-cap" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+        <svg className="santa-cap" viewBox="0 0 64 64" aria-hidden="true" focusable="false" style={{position:'absolute',left:'-18%',top:'-42%',width:'92%',height:'92%',pointerEvents:'none',transform:'rotate(-12deg)',filter:'drop-shadow(0 2px 2px rgba(0,0,0,.18))',zIndex:5}}>
           <defs>
             <linearGradient id="capRed" x1="0" x2="1">
               <stop offset="0%" stopColor="#e85a5a"/>
