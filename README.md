@@ -1,6 +1,11 @@
-# Baruch — SCM UI reporting
+# Baruch - SCM UI reporting
 
 Baruch is a React / Next.js static frontend hosted on Cloudflare Pages. A Google Apps Script web app in the SCM UI Google account provides authenticated administration, report tracking, contact management, and email reminders. Sheets store metadata and links; report documents stay in SCM UI Drive.
+
+## Live site
+
+- Reporting portal: https://baruch-qgw.pages.dev/
+- Admin workspace: https://baruch-qgw.pages.dev/admin/ (approved SCM UI admins only)
 
 ## Admin actions
 
