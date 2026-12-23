@@ -117,9 +117,16 @@ function findRow_(sh,col,id) { if(!sh||sh.getLastRow()<2) return null; const val
 function saveContacts_(contacts) {
   const sh=ensureSheet_(BARUCH_SHEETS.contacts,['Unit','Name','Email','Phone','Active']);
   if(!Array.isArray(contacts)||!contacts.length) throw new Error('Add at least one contact.');
-  contacts.forEach(c=>{if(!c.unit||!c.email||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c.email)) throw new Error('Every contact needs a unit and valid email.');
-    const vals=sh.getLastRow()>1?sh.getRange(2,1,sh.getLastRow()-1,5).getValues():[]; const idx=vals.findIndex(r=>String(r[2]||'').trim().toLowerCase()===c.email.trim().toLowerCase());
-    const row=[c.unit,c.name||'',c.email,c.phone||'',c.active!==false]; if(idx>=0) sh.getRange(idx+2,1,1,5).setValues([row]); else sh.appendRow(row);}); return {saved:contacts.length};
+  contacts.forEach(c=>{
+    const email=String(c.email||'').trim().toLowerCase();
+    const unit=String(c.unit||'').trim();
+    if(!unit||!email||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Every contact needs a unit/office and valid email.');
+    const vals=sh.getLastRow()>1?sh.getRange(2,1,sh.getLastRow()-1,5).getValues():[];
+    const idx=vals.findIndex(r=>String(r[0]||'').trim().toLowerCase()===unit.toLowerCase() && String(r[2]||'').trim().toLowerCase()===email);
+    const row=[unit,String(c.name||'').trim(),email,String(c.phone||'').trim(),c.active!==false];
+    if(idx>=0) sh.getRange(idx+2,1,1,5).setValues([row]); else sh.appendRow(row);
+  });
+  return {saved:contacts.length};
 }
 function saveCommittee_(c) { const sh=ensureSheet_(BARUCH_SHEETS.committees,['ID','Committee','Head name','Head email','Programme','Frequency','Start date','End date','Status']); if(!c.name) throw new Error('Committee name is required.'); const id=c.id||Utilities.getUuid(); const f=findRow_(sh,1,id); const row=[id,c.name,c.head||'',c.email||'',c.programme||'',c.frequency||'',c.start||'',c.end||'',c.status||'Active']; if(f) sh.getRange(f.row,1,1,row.length).setValues([row]); else sh.appendRow(row); if(c.email && c.link) sendMail_(c.email,`SCM UI committee report link — ${c.name}`,`Hello ${c.head||''},\n\n${c.programme||'Your committee'} report link: ${c.link}\n${c.deadline?'Deadline: '+c.deadline:''}`); return {id:id}; }
 function saveReportLink_(l) { const sh=ensureSheet_(BARUCH_SHEETS.links,['ID','Unit / Committee','Report type','Link','Owner email','Created']); if(!l.unit||!l.url) throw new Error('A unit or committee and report URL are required.'); const id=l.id||Utilities.getUuid(); const f=findRow_(sh,1,id); const row=[id,l.unit,l.type||'Report link',l.url,l.email||'',l.created||new Date()]; if(f) sh.getRange(f.row,1,1,row.length).setValues([row]); else sh.appendRow(row); return {id:id}; }
@@ -213,16 +220,26 @@ function sendScheduledReminders() {
   sendDueRequestReminders_(ss,now);
 }
 function sendWeeklyReminders_(ss,now,day) {
-  const contacts=ss.getSheetByName(BARUCH_SHEETS.contacts), req=ss.getSheetByName(BARUCH_SHEETS.requests), submissions=ss.getSheetByName(BARUCH_SHEETS.submissions);
+  const contacts=ss.getSheetByName(BARUCH_SHEETS.contacts), submissions=ss.getSheetByName(BARUCH_SHEETS.submissions);
   if(!contacts || contacts.getLastRow()<2) return;
   const weekId=Utilities.formatDate(now,BARUCH_CONFIG.timezone,"yyyy-'W'ww");
   const sent=new Set();
-  if(submissions && submissions.getLastRow()>1) submissions.getRange(2,1,submissions.getLastRow()-1,8).getValues().forEach(r=>{ if(r[1]===weekId && r[7]==='Submitted') sent.add(String(r[5]).toLowerCase()); });
+  if(submissions && submissions.getLastRow()>1) submissions.getRange(2,1,submissions.getLastRow()-1,8).getValues().forEach(r=>{
+    if(String(r[1])===weekId && String(r[7]).toLowerCase()==='submitted') {
+      sent.add(String(r[5]).toLowerCase());
+      sent.add(String(r[3]).toLowerCase());
+    }
+  });
   const formLink=settingsObject_()['Weekly form link']||'';
+  const log=ss.getSheetByName(BARUCH_SHEETS.log);
   contacts.getRange(2,1,contacts.getLastRow()-1,5).getValues().forEach(r=>{
-    const [unit,name,email,,active]=r; if(!BARUCH_UNITS.includes(String(unit||'').trim()) || String(active).toLowerCase()!=='true' || !email || !/^\S+@\S+\.\S+$/.test(String(email)) || sent.has(String(email).toLowerCase())) return;
-    MailApp.sendEmail(String(email),`SCM UI weekly report reminder — ${unit}`,`Hello ${name || 'Unit Head'},\n\nA gentle reminder to submit your ${unit} weekly report by Tuesday at 11:59 PM.${formLink?'\n\nReport form: '+formLink:''}\n\nSCM UI Administration`);
-    const log=ss.getSheetByName(BARUCH_SHEETS.log); log.appendRow([now,email,`Weekly reminder (${day})`,weekId,'Sent']);
+    const [unit,name,email,,active]=r;
+    const unitName=String(unit||'').trim();
+    const emailValue=String(email||'').trim().toLowerCase();
+    if(!BARUCH_UNITS.includes(unitName) || String(active).toLowerCase()!=='true' || !emailValue || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailValue)) return;
+    if(sent.has(emailValue) || sent.has(unitName.toLowerCase())) return;
+    sendMail_(emailValue,`SCM UI weekly report reminder - ${unitName}`,`Hello ${name || 'Unit Head'},\n\nA gentle reminder to submit your ${unitName} weekly report by Tuesday at 11:59 PM.${formLink?'\n\nReport form: '+formLink:''}\n\nSCM UI Administration`);
+    if(log) log.appendRow([now,emailValue,`Weekly reminder (${day})`,weekId,'Sent']);
   });
 }
 function sendDueRequestReminders_(ss,now) {
