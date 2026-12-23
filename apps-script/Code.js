@@ -19,13 +19,15 @@ function doPost(e) {
     const identity = verifyIdentity_(payload.idToken);
     if (!identity.ok) throw new Error('Sign in with an approved Google account to continue.');
     if(payload.action==='verifyAdmin') { if(!isAdmin_(identity.email)) throw new Error('This Google account is not on the SCM UI admin list.'); return json_({ok:true,result:{email:identity.email}}); }
-    const adminOnly = ['adminData','setupWorkspace','createRequest','updateRequest','deleteRequest','saveContacts','saveCommittee','deleteCommittee','saveReportLink','deleteReportLink','saveSettings','sendReminder','saveAdminNote'];
+    const adminOnly = ['adminData','setupWorkspace','connectWeeklyForm','createRequest','updateRequest','deleteRequest','saveContacts','saveCommittee','deleteCommittee','saveReportLink','deleteReportLink','saveSettings','sendReminder','saveAdminNote'];
     if (adminOnly.includes(payload.action) && !isAdmin_(identity.email)) throw new Error('This action is reserved for SCM UI administrators.');
     let result;
     switch (payload.action) {
       case 'myReports': result = myReports_(identity.email); break;
+      case 'submitReport': result = submitReport_(payload); break;
       case 'adminData': result = adminData_(); break;
       case 'setupWorkspace': result = setupWorkspace_(); break;
+      case 'connectWeeklyForm': result = connectWeeklyForm_(payload.formId || payload.formUrl || ''); break;
       case 'createRequest': result = createRequest_(payload, identity.email); break;
       case 'updateRequest': result = updateRequest_(payload); break;
       case 'deleteRequest': result = deleteRowById_(BARUCH_SHEETS.requests, 1, payload.id); break;
@@ -164,14 +166,13 @@ function submitReport_(p) {
   if (!spreadsheetId) throw new Error('BARUCH_SPREADSHEET_ID is not configured.');
   if (!p.unit || !p.email || !p.reportLink) throw new Error('Unit, email, and report link are required.');
   const ss = SpreadsheetApp.openById(spreadsheetId);
-  const sheet = ss.getSheetByName(BARUCH_SHEETS.submissions) || ss.insertSheet(BARUCH_SHEETS.submissions);
-  if (sheet.getLastRow() === 0) sheet.appendRow(['Timestamp','Request ID','Report type','Unit / Committee','Submitter name','Submitter email','Report link','Status']);
-  const record = [new Date(),p.requestId || '',p.type || 'Weekly report',p.unit,p.name || '',p.email,p.reportLink,'Submitted'];
+  const sheet = ensureSheet_(BARUCH_SHEETS.submissions,['Timestamp','Request ID','Report type','Unit / Committee','Submitter name','Submitter email','Report link','Status']);
+  const week = p.requestId || Utilities.formatDate(new Date(), BARUCH_CONFIG.timezone, "yyyy-'W'ww");
+  const record = [new Date(),week,p.type || 'Weekly report',p.unit,p.name || '',p.email,p.reportLink,'Submitted'];
   sheet.appendRow(record);
   // Report links are tracked as references. Files remain in SCM UI Drive.
-  const links = ss.getSheetByName(BARUCH_SHEETS.links) || ss.insertSheet(BARUCH_SHEETS.links);
-  if (links.getLastRow() === 0) links.appendRow(['Timestamp','Unit / Committee','Report type','Link','Submitter email']);
-  links.appendRow([new Date(),p.unit,p.type || 'Weekly report',p.reportLink,p.email]);
+  const links = ensureSheet_(BARUCH_SHEETS.links,['ID','Unit / Committee','Report type','Link','Owner email','Created']);
+  links.appendRow([Utilities.getUuid(),p.unit,p.type || 'Weekly report',p.reportLink,p.email,new Date()]);
   return {ok:true,message:'Report recorded'};
 }
 function setupBaruchSheets() {
@@ -189,23 +190,59 @@ function setupBaruchSheets() {
     ['Other requests','Admin sets deadline and reminder dates'],['Weekly form link',''],['Google Docs template ID',''],['Weekly Drive folder',''],['Baruch Drive folder','']
   ]);
 }
+function weeklyFormId_() {
+  const props = PropertiesService.getScriptProperties();
+  const direct = String(props.getProperty('BARUCH_WEEKLY_FORM_ID') || '').trim();
+  if (direct) return direct;
+  const settings = settingsObject_();
+  const fromSettings = String(settings['Weekly form ID'] || '').trim();
+  if (fromSettings) return fromSettings;
+  const link = String(settings['Weekly form edit link'] || settings['Weekly form link'] || '');
+  const match = link.match(/docs\.google\.com\/forms\/d\/([^/]+)\//);
+  return match ? match[1] : '';
+}
+function connectWeeklyForm_(input) {
+  const raw = String(input || '').trim();
+  if (!raw) throw new Error('Provide the weekly Google Form edit URL or form ID.');
+  const match = raw.match(/docs\.google\.com\/forms\/d\/([^/]+)\//);
+  const id = match ? match[1] : raw;
+  let form;
+  try { form = FormApp.openById(id); }
+  catch (e) { throw new Error('Could not open that form. Use the form edit URL from the SCM UI Google account (the /forms/d/<ID>/edit link), not the public forms.gle short link.'); }
+  const props = PropertiesService.getScriptProperties();
+  props.setProperty('BARUCH_WEEKLY_FORM_ID', form.getId());
+  props.setProperty('BARUCH_WEEKLY_FORM_URL', form.getPublishedUrl());
+  saveSettings_({'Weekly form ID': form.getId(), 'Weekly form link': form.getPublishedUrl(), 'Weekly form edit link': form.getEditUrl()});
+  installWeeklyFormTrigger();
+  return {id: form.getId(), publishedUrl: form.getPublishedUrl(), editUrl: form.getEditUrl(), trigger: 'Weekly form submit trigger installed'};
+}
 function setupWorkspace_() {
   setupBaruchSheets();
   installReminderTrigger();
-  const formId=PropertiesService.getScriptProperties().getProperty('BARUCH_WEEKLY_FORM_ID');
-  if(formId) installWeeklyFormTrigger();
-  return {sheets:Object.values(BARUCH_SHEETS),reminderTrigger:'Hourly trigger installed',formTrigger:formId?'Weekly form trigger installed':'Skipped: set BARUCH_WEEKLY_FORM_ID to connect the live weekly form',message:'Sheets are ready. Weekly and request reminders are active.'};
+  const formId=weeklyFormId_();
+  if(formId) { try { installWeeklyFormTrigger(); } catch (e) { /* invalid form ID is reported on connect */ } }
+  return {sheets:Object.values(BARUCH_SHEETS),reminderTrigger:'Hourly trigger installed',formTrigger:formId?'Weekly form trigger installed':'Skipped: connect the live weekly form in Settings',message:'Sheets are ready. Weekly and request reminders are active.'};
 }
 function installWeeklyFormTrigger() {
-  const id=PropertiesService.getScriptProperties().getProperty('BARUCH_WEEKLY_FORM_ID'); if(!id) throw new Error('Set BARUCH_WEEKLY_FORM_ID in Apps Script properties first.');
+  const id=weeklyFormId_(); if(!id) throw new Error('Connect the weekly Google Form in Settings or set BARUCH_WEEKLY_FORM_ID in Apps Script properties first.');
   ScriptApp.getProjectTriggers().filter(t=>t.getHandlerFunction()==='captureWeeklyFormResponse').forEach(t=>ScriptApp.deleteTrigger(t));
   ScriptApp.newTrigger('captureWeeklyFormResponse').forForm(FormApp.openById(id)).onFormSubmit().create();
 }
 function captureWeeklyFormResponse(e) {
   if(!e||!e.response) throw new Error('This handler runs from the connected Google Form submit trigger.');
-  const answers={}; e.response.getItemResponses().forEach(item=>answers[item.getItem().getTitle()]=item.getResponse());
-  const unit=String(answers['Name of Unit']||answers['Unit']||'Unknown unit'), name=String(answers['Name of Unit Head/Asst. Unit Head']||answers['Name']||''), email=String(answers['Functional email for report copy']||'').toLowerCase();
-  const week=String(answers['Reporting Week']||Utilities.formatDate(e.response.getTimestamp(),BARUCH_CONFIG.timezone,"yyyy-'W'ww"));
+  const answers={}, byKey={};
+  e.response.getItemResponses().forEach(item=>{
+    const title=String(item.getItem().getTitle()||'').trim(), val=item.getResponse();
+    answers[title]=val;
+    const key=title.toLowerCase();
+    if(/name\s+of\s+unit|unit\s+name|^unit$|^unit\s*\/|unit\s+reporting/.test(key) && !/head/.test(key)) byKey.unit=val;
+    else if(/unit\s+head/.test(key)) byKey.name=val;
+    else if(/email|mail/.test(key)) byKey.email=val;
+  });
+  const unit=String(byKey.unit || answers['Name of Unit'] || answers['Unit'] || 'Unknown unit').trim();
+  const name=String(byKey.name || answers['Name of Unit Head/Asst. Unit Head'] || answers['Name'] || '').trim();
+  const email=String(byKey.email || answers['Functional email for report copy'] || '').trim().toLowerCase();
+  const week=Utilities.formatDate(e.response.getTimestamp(),BARUCH_CONFIG.timezone,"yyyy-'W'ww");
   const sh=ensureSheet_(BARUCH_SHEETS.submissions,['Timestamp','Request ID','Report type','Unit / Committee','Submitter name','Submitter email','Report link','Status']);
   const responseUrl=e.response.getEditResponseUrl()||'';
   sh.appendRow([e.response.getTimestamp(),week,'Weekly report',unit,name,email,responseUrl,'Submitted']);
