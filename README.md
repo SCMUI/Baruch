@@ -4,8 +4,7 @@ Baruch is a React / Next.js static frontend hosted on Cloudflare Pages. A Google
 
 ## Live site
 
-- Reporting portal: https://baruch-qgw.pages.dev/
-- Admin workspace: https://baruch-qgw.pages.dev/admin/ (approved SCM UI admins only)
+- https://baruch-qgw.pages.dev/
 
 ## Admin actions
 
