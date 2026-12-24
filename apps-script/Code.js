@@ -13,7 +13,7 @@ function cycleStart_(date,tz) {
   const day=Utilities.formatDate(date,tz,'EEEE').toUpperCase();
   return new Date(date.getTime()-(BARUCH_CYCLE_BACK[day]||0)*86400000);
 }
-function cycleId_(date,tz) { return Utilities.formatDate(cycleStart_(date,tz),tz,"yyyy-'W'ww"); }
+function cycleId_(date,tz) { return Utilities.formatDate(cycleStart_(date,tz),tz,"YYYY-'W'ww"); }
 function cycleDeadline_(start,tz) { return Utilities.formatDate(new Date(start.getTime()+6*86400000),tz,'yyyy-MM-dd')+' 23:59'; }
 function ensureWeeklyCycle_(ss,now) {
   const tz=BARUCH_CONFIG.timezone, week=cycleId_(now,tz);
