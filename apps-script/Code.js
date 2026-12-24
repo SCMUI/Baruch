@@ -176,6 +176,8 @@ function adminData_() {
   settings['Weekly reminder schedule']=schedule.reminders.map(x=>x.day+' '+x.time).join('; ');
   settings['Cycle notice time']=schedule.cycleNoticeTime;
   settings['Notifications paused']=schedule.paused?'TRUE':'FALSE';
+  const driveRoot=PropertiesService.getScriptProperties().getProperty('BARUCH_DRIVE_FOLDER_ID');
+  if(driveRoot&&!settings['Baruch Drive folder']) settings['Baruch Drive folder']='https://drive.google.com/drive/folders/'+driveRoot;
   return {requests:rows_(BARUCH_SHEETS.requests).map(x=>({id:String(x.values[0]),type:x.values[1],unit:x.values[2],link:x.values[3],deadline:x.values[4],reminders:x.values[5],status:x.values[6],note:x.values[7]||'',email:x.values[10]||'',reportName:x.values[11]||'',folderUrl:x.values[13]||'',row:x.row})),
     submissions:rows_(BARUCH_SHEETS.submissions).map(x=>({timestamp:x.values[0],requestId:x.values[1],type:x.values[2],unit:x.values[3],name:x.values[4],email:x.values[5],link:x.values[6],status:x.values[7]})),
     contacts:rows_(BARUCH_SHEETS.contacts).map(x=>({unit:x.values[0],name:x.values[1],email:x.values[2],phone:x.values[3],active:String(x.values[4]).toLowerCase()==='true'})),
