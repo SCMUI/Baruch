@@ -176,7 +176,7 @@ function adminData_() {
   settings['Weekly reminder schedule']=schedule.reminders.map(x=>x.day+' '+x.time).join('; ');
   settings['Cycle notice time']=schedule.cycleNoticeTime;
   settings['Notifications paused']=schedule.paused?'TRUE':'FALSE';
-  return {requests:rows_(BARUCH_SHEETS.requests).map(x=>({id:String(x.values[0]),type:x.values[1],unit:x.values[2],link:x.values[3],deadline:x.values[4],reminders:x.values[5],status:x.values[6],note:x.values[7]||'',email:x.values[10]||'',row:x.row})),
+  return {requests:rows_(BARUCH_SHEETS.requests).map(x=>({id:String(x.values[0]),type:x.values[1],unit:x.values[2],link:x.values[3],deadline:x.values[4],reminders:x.values[5],status:x.values[6],note:x.values[7]||'',email:x.values[10]||'',reportName:x.values[11]||'',folderUrl:x.values[13]||'',row:x.row})),
     submissions:rows_(BARUCH_SHEETS.submissions).map(x=>({timestamp:x.values[0],requestId:x.values[1],type:x.values[2],unit:x.values[3],name:x.values[4],email:x.values[5],link:x.values[6],status:x.values[7]})),
     contacts:rows_(BARUCH_SHEETS.contacts).map(x=>({unit:x.values[0],name:x.values[1],email:x.values[2],phone:x.values[3],active:String(x.values[4]).toLowerCase()==='true'})),
     committees:rows_(BARUCH_SHEETS.committees).map(x=>({id:String(x.values[0]),name:x.values[1],head:x.values[2],email:x.values[3],programme:x.values[4],frequency:x.values[5],start:x.values[6],end:x.values[7],status:x.values[8]})),
@@ -190,21 +190,68 @@ function settingsObject_() {
   if(sh && sh.getLastRow()>1) sh.getRange(2,1,sh.getLastRow()-1,2).getValues().forEach(r=>out[String(r[0])]=r[1]);
   return out;
 }
+function requestHeaders_() { return ['Request ID','Type','Unit / Committee','Report link','Deadline','Reminder schedule','Status','Admin note','Created by','Created at','Recipient email','Report name','Drive folder ID','Drive folder link']; }
+function driveFolderId_(value) {
+  const raw=String(value||'').trim();
+  const match=raw.match(/(?:folders\/|id=)([a-zA-Z0-9_-]+)/);
+  return match?match[1]:/^[a-zA-Z0-9_-]{10,}$/.test(raw)?raw:'';
+}
+function oneTimeReportsRoot_() {
+  const settings=settingsObject_(), props=PropertiesService.getScriptProperties();
+  const parentId=props.getProperty('BARUCH_DRIVE_FOLDER_ID')||driveFolderId_(settings['Baruch Drive folder']);
+  if(!parentId) throw new Error('Configure the SCM UI Baruch Drive folder URL in Admin > Settings before creating one-time report folders.');
+  let parent;
+  try { parent=DriveApp.getFolderById(parentId); }
+  catch(e) { throw new Error('The configured Baruch Drive folder is unavailable to the SCM UI account. Check Admin > Settings.'); }
+  const matches=parent.getFoldersByName('One time reports');
+  return matches.hasNext()?matches.next():parent.createFolder('One time reports');
+}
+/** Run once from Apps Script after the Baruch Drive parent URL is configured. */
+function initializeOneTimeReportsFolder() {
+  const folder=oneTimeReportsRoot_();
+  saveSettings_({'One time reports folder':folder.getUrl()});
+  return {id:folder.getId(),url:folder.getUrl()};
+}
+function createOneTimeReportFolder_(reportName,folderId) {
+  const parent=oneTimeReportsRoot_();
+  if(folderId) {
+    try { const folder=DriveApp.getFolderById(folderId); folder.setName(reportName); return folder; }
+    catch(e) { /* create a replacement folder if the saved one was removed */ }
+  }
+  return parent.createFolder(reportName);
+}
 function createRequest_(p, actor) {
   if(!p.unit || !p.type) throw new Error('Report type and unit or committee are required.');
-  const sh=ensureSheet_(BARUCH_SHEETS.requests,['Request ID','Type','Unit / Committee','Report link','Deadline','Reminder schedule','Status','Admin note','Created by','Created at','Recipient email']);
+  const isOneTime=/one[ -]?time/i.test(String(p.type));
+  const reportName=String(p.reportName||'').trim();
+  if(isOneTime&&!reportName) throw new Error('Give this one-time report a name.');
+  if(reportName.length>150) throw new Error('Report names must be 150 characters or fewer.');
+  const sh=ensureSheet_(BARUCH_SHEETS.requests,requestHeaders_());
   const id=Utilities.getUuid();
-  sh.appendRow([id,p.type,p.unit,p.link||'',p.deadline||'',JSON.stringify(p.reminders||[]),'Open',p.note||'',actor,new Date(),p.email||'']);
-  if(p.email) sendMail_(p.email,`SCM UI ${p.type} request — ${p.unit}`,`Hello ${p.name||''},\n\nSCM UI is requesting a ${p.type.toLowerCase()} for ${p.unit}.${p.deadline?' Please submit by '+p.deadline+'.':''}${p.link?'\n\nReport link: '+p.link:''}\n\nSCM UI Administration`);
-  return {id:id};
+  let folder=null;
+  if(isOneTime) folder=createOneTimeReportFolder_(reportName,'');
+  sh.appendRow([id,p.type,p.unit,p.link||'',p.deadline||'',JSON.stringify(p.reminders||[]),'Open',p.note||'',actor,new Date(),p.email||'',reportName,folder?folder.getId():'',folder?folder.getUrl():'']);
+  if(p.email) sendMail_(p.email,`SCM UI ${p.type} request - ${reportName||p.unit}`,`Hello ${p.name||''},\n\nSCM UI is requesting a ${p.type.toLowerCase()}${reportName?' “'+reportName+'”':''} for ${p.unit}.${p.deadline?' Please submit by '+p.deadline+'.':''}${p.link?'\n\nReport link: '+p.link:''}${folder?'\n\nReport folder: '+folder.getUrl():''}\n\nSCM UI Administration`);
+  return {id:id,reportName:reportName,folderUrl:folder?folder.getUrl():''};
 }
 function updateRequest_(p) {
   const sh=spreadsheet_().getSheetByName(BARUCH_SHEETS.requests); if(!sh) throw new Error('Requests sheet is missing.');
   const found=findRow_(sh,1,p.id); if(!found) throw new Error('Request not found.');
+  ensureSheet_(BARUCH_SHEETS.requests,requestHeaders_());
   const row=found.row, old=sh.getRange(row,1,1,sh.getLastColumn()).getValues()[0];
-  sh.getRange(row,2,1,7).setValues([[p.type||old[1],p.unit||old[2],p.link||'',p.deadline||'',JSON.stringify(p.reminders||[]),p.status||old[6],p.note||old[7]||'']]);
-  if(p.email!==undefined) sh.getRange(row,11).setValue(p.email);
-  return {id:p.id};
+  const type=p.type!==undefined?p.type:old[1], unit=p.unit!==undefined?p.unit:old[2];
+  const reportName=p.reportName!==undefined?String(p.reportName||'').trim():String(old[11]||'');
+  const isOneTime=/one[ -]?time/i.test(String(type));
+  if(isOneTime&&!reportName) throw new Error('Give this one-time report a name.');
+  if(reportName.length>150) throw new Error('Report names must be 150 characters or fewer.');
+  let folderId=String(old[12]||''), folderUrl=String(old[13]||'');
+  if(isOneTime && (reportName!==String(old[11]||'')||!folderId)) {
+    const folder=createOneTimeReportFolder_(reportName,folderId);
+    folderId=folder.getId(); folderUrl=folder.getUrl();
+  }
+  const next=[type,unit,p.link!==undefined?p.link:old[3],p.deadline!==undefined?p.deadline:old[4],p.reminders!==undefined?JSON.stringify(p.reminders):old[5],p.status!==undefined?p.status:old[6],p.note!==undefined?p.note:old[7],old[8],old[9],p.email!==undefined?p.email:old[10],reportName,folderId,folderUrl];
+  sh.getRange(row,2,1,next.length).setValues([next]);
+  return {id:p.id,reportName:reportName,folderUrl:folderUrl};
 }
 function deleteRowById_(sheetName,col,id) { const sh=spreadsheet_().getSheetByName(sheetName); if(!sh) return false; const f=findRow_(sh,col,id); if(f) sh.deleteRow(f.row); return !!f; }
 function findRow_(sh,col,id) { if(!sh||sh.getLastRow()<2) return null; const vals=sh.getRange(2,col,sh.getLastRow()-1,1).getDisplayValues(); for(let i=0;i<vals.length;i++) if(vals[i][0]===String(id)) return {row:i+2}; return null; }
@@ -225,7 +272,7 @@ function saveContacts_(contacts) {
 function saveCommittee_(c) { const sh=ensureSheet_(BARUCH_SHEETS.committees,['ID','Committee','Head name','Head email','Programme','Frequency','Start date','End date','Status']); if(!c.name) throw new Error('Committee name is required.'); const id=c.id||Utilities.getUuid(); const f=findRow_(sh,1,id); const row=[id,c.name,c.head||'',c.email||'',c.programme||'',c.frequency||'',c.start||'',c.end||'',c.status||'Active']; if(f) sh.getRange(f.row,1,1,row.length).setValues([row]); else sh.appendRow(row); if(c.email && c.link) sendMail_(c.email,`SCM UI committee report link — ${c.name}`,`Hello ${c.head||''},\n\n${c.programme||'Your committee'} report link: ${c.link}\n${c.deadline?'Deadline: '+c.deadline:''}`); return {id:id}; }
 function saveReportLink_(l) { const sh=ensureSheet_(BARUCH_SHEETS.links,['ID','Unit / Committee','Report type','Link','Owner email','Created']); if(!l.unit||!l.url) throw new Error('A unit or committee and report URL are required.'); const id=l.id||Utilities.getUuid(); const f=findRow_(sh,1,id); const row=[id,l.unit,l.type||'Report link',l.url,l.email||'',l.created||new Date()]; if(f) sh.getRange(f.row,1,1,row.length).setValues([row]); else sh.appendRow(row); return {id:id}; }
 function saveSettings_(settings) {
-  const allowed=['Weekly deadline day','Weekly deadline time','Weekly reminder schedule','Cycle notice time','Notifications paused','Weekly form link','Weekly Drive folder','Baruch Drive folder','Google Docs template ID'];
+  const allowed=['Weekly deadline day','Weekly deadline time','Weekly reminder schedule','Cycle notice time','Notifications paused','Weekly form link','Weekly Drive folder','Baruch Drive folder','One time reports folder','Google Docs template ID'];
   const incoming={};
   Object.keys(settings||{}).forEach(key=>{if(allowed.includes(key)) incoming[key]=settings[key];});
   if(incoming['Weekly deadline day']!==undefined) incoming['Weekly deadline day']=normalizeDay_(incoming['Weekly deadline day'],'TUESDAY');
@@ -308,7 +355,7 @@ function setupBaruchSheets() {
   const ss = SpreadsheetApp.openById(id);
   Object.entries(BARUCH_SHEETS).forEach(([key,name])=>{
     let sh=ss.getSheetByName(name); if(!sh) sh=ss.insertSheet(name);
-    const headers={settings:['Key','Value'],contacts:['Unit','Name','Email','Phone','Active'],requests:['Request ID','Type','Unit / Committee','Report link','Deadline','Reminder schedule','Status','Admin note','Created by','Created at','Recipient email'],submissions:['Timestamp','Request ID','Report type','Unit / Committee','Submitter name','Submitter email','Report link','Status'],committees:['ID','Committee','Head name','Head email','Programme','Frequency','Start date','End date','Status'],links:['ID','Unit / Committee','Report type','Link','Owner email','Created'],log:['Timestamp','Recipient','Message type','Request ID','Result'],cycles:['Week ID','Cycle start','Deadline','Cycle notice sent','Notice sent at','Status']};
+    const headers={settings:['Key','Value'],contacts:['Unit','Name','Email','Phone','Active'],requests:requestHeaders_(),submissions:['Timestamp','Request ID','Report type','Unit / Committee','Submitter name','Submitter email','Report link','Status'],committees:['ID','Committee','Head name','Head email','Programme','Frequency','Start date','End date','Status'],links:['ID','Unit / Committee','Report type','Link','Owner email','Created'],log:['Timestamp','Recipient','Message type','Request ID','Result'],cycles:['Week ID','Cycle start','Deadline','Cycle notice sent','Notice sent at','Status']};
     ensureSheet_(name,headers[key]);
   });
   const settings=ss.getSheetByName(BARUCH_SHEETS.settings);
