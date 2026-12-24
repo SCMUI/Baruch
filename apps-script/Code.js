@@ -394,8 +394,8 @@ function sendScheduledReminders() {
 function isScheduledTimeDue_(now,time) {
   const actual=Number(Utilities.formatDate(now,BARUCH_CONFIG.timezone,'H'))*60+Number(Utilities.formatDate(now,BARUCH_CONFIG.timezone,'m'));
   const target=Number(time.split(':')[0])*60+Number(time.split(':')[1]);
-  // Apps Script time triggers can be delayed; allow the five-minute execution slot.
-  return actual>=target && actual<target+5;
+  // Five-minute time triggers can be delayed; use a short catch-up window and log each slot once.
+  return actual>=target && actual<target+10;
 }
 /** Notify the 14 unit heads/assistants once when a new Wednesday-Tuesday reporting cycle begins. */
 function sendCycleStartNotices_(ss,now,day,schedule) {
@@ -448,14 +448,22 @@ function sendWeeklyReminders_(ss,now,reminder) {
     if(log) log.appendRow([now,emailValue,label,weekId,'Sent']);
   });
 }
+function reminderDate_(value) {
+  if(value instanceof Date) return value;
+  const raw=String(value||'').trim(), m=raw.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/);
+  if(m) return Utilities.parseDate(`${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}`,BARUCH_CONFIG.timezone,'yyyy-MM-dd HH:mm');
+  const parsed=new Date(raw);
+  return isNaN(parsed.getTime())?null:parsed;
+}
 function sendDueRequestReminders_(ss,now) {
   const sh=ss.getSheetByName(BARUCH_SHEETS.requests), contacts=ss.getSheetByName(BARUCH_SHEETS.contacts), log=ss.getSheetByName(BARUCH_SHEETS.log);
   if(!sh||sh.getLastRow()<2||!contacts||contacts.getLastRow()<2) return;
-  const bucket=Utilities.formatDate(now,BARUCH_CONFIG.timezone,'yyyy-MM-dd HH');
+  const tz=BARUCH_CONFIG.timezone, nowMinute=Number(Utilities.formatDate(now,tz,'m'));
+  const bucket=Utilities.formatDate(now,tz,'yyyy-MM-dd HH')+':'+String(Math.floor(nowMinute/5)*5).padStart(2,'0');
   sh.getRange(2,1,sh.getLastRow()-1,Math.min(sh.getLastColumn(),10)).getValues().forEach(r=>{
     if(String(r[6]).toLowerCase()==='closed') return;
     let dates=[]; try { dates=JSON.parse(r[5]||'[]'); } catch(e) { dates=String(r[5]||'').split(','); }
-    const due=dates.some(x=>{const d=new Date(String(x).replace(' ','T')); return !isNaN(d.getTime())&&Utilities.formatDate(d,BARUCH_CONFIG.timezone,'yyyy-MM-dd HH')===bucket;});
+    const due=dates.some(x=>{const d=reminderDate_(x),delta=d?now.getTime()-d.getTime():-1;return delta>=0&&delta<10*60*1000;});
     if(!due) return;
     const requestId=String(r[0]), already=log&&log.getLastRow()>1&&log.getRange(2,1,log.getLastRow()-1,5).getValues().some(x=>String(x[3])===requestId&&String(x[4])===bucket);
     if(already) return;
