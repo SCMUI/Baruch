@@ -7,27 +7,69 @@ const BARUCH_CONFIG = {
   weeklyReminderDays: ['THURSDAY','MONDAY'], weeklyReminderTime: '21:00',
   cycleStartDay: 'WEDNESDAY', cycleNoticeHour: 9
 };
-/** A weekly reporting cycle runs Wednesday 00:00 to Tuesday 23:59 (Africa/Lagos). */
+/** A weekly reporting cycle runs Wednesday 00:00 until the configured deadline (default Tuesday 23:59, Africa/Lagos). */
+const BARUCH_DAYS = ['SUNDAY','MONDAY','TUESDAY','WEDNESDAY','THURSDAY','FRIDAY','SATURDAY'];
 const BARUCH_CYCLE_BACK = { WEDNESDAY:0, THURSDAY:1, FRIDAY:2, SATURDAY:3, SUNDAY:4, MONDAY:5, TUESDAY:6 };
+function normalizeDay_(v,fallback) {
+  const s=String(v||'').trim().toUpperCase().split(/\s+/)[0].replace(/DAY$/,'');
+  return BARUCH_DAYS.find(d=>s.length>=3 && d.startsWith(s)) || fallback;
+}
+function normalizeTime_(v,fallback) {
+  const raw=String(v||'').trim();
+  const m=raw.match(/^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i);
+  if(!m) return fallback;
+  let h=Number(m[1]), min=Number(m[2]);
+  if(m[3]) { if(h<1||h>12||min>59) return fallback; h=(h%12)+(m[3].toUpperCase()==='PM'?12:0); }
+  if(h>23||min>59) return fallback;
+  return String(h).padStart(2,'0')+':'+String(min).padStart(2,'0');
+}
+function parseWeeklySchedule_(settings) {
+  const s=settings||settingsObject_();
+  const raw=String(s['Weekly reminder schedule']||s['Weekly reminders']||'THURSDAY 21:00; MONDAY 21:00');
+  const reminders=raw.split(/[;\n]+/).map(x=>x.trim()).filter(Boolean).map(x=>{
+    const p=x.split(/\s+/), day=normalizeDay_(p[0],''), time=normalizeTime_(p.slice(1).join(' '),'21:00');
+    return day?{day:day,time:time,hour:Number(time.split(':')[0]),minute:Number(time.split(':')[1])}:null;
+  }).filter(Boolean);
+  const cycleTime=normalizeTime_(s['Cycle notice time'],String(BARUCH_CONFIG.cycleNoticeHour).padStart(2,'0')+':00');
+  const legacyDeadline=String(s['Weekly deadline']||'Tuesday 11:59 PM').trim().split(/\s+/).slice(1).join(' ');
+  return {deadlineDay:normalizeDay_(s['Weekly deadline day']||s['Weekly deadline'],'TUESDAY'),
+    deadlineTime:normalizeTime_(s['Weekly deadline time']||legacyDeadline,'23:59'),
+    reminders:reminders,cycleNoticeTime:cycleTime,cycleNoticeHour:Number(cycleTime.split(':')[0]),
+    paused:String(s['Notifications paused']||'').toLowerCase()==='true'};
+}
+function formatDayTime_(day,time) {
+  const h=Number(time.split(':')[0]), m=Number(time.split(':')[1]);
+  return day.charAt(0)+day.slice(1).toLowerCase()+' '+(h%12||12)+':'+String(m).padStart(2,'0')+' '+(h>=12?'PM':'AM');
+}
 function cycleStart_(date,tz) {
   const day=Utilities.formatDate(date,tz,'EEEE').toUpperCase();
   return new Date(date.getTime()-(BARUCH_CYCLE_BACK[day]||0)*86400000);
 }
 function cycleId_(date,tz) { return Utilities.formatDate(cycleStart_(date,tz),tz,"YYYY-'W'ww"); }
-function cycleDeadline_(start,tz) { return Utilities.formatDate(new Date(start.getTime()+6*86400000),tz,'yyyy-MM-dd')+' 23:59'; }
-function ensureWeeklyCycle_(ss,now) {
-  const tz=BARUCH_CONFIG.timezone, week=cycleId_(now,tz);
+function cycleCellText_(sh,row,col,format) {
+  const value=sh.getRange(row,col).getValue();
+  if(value instanceof Date) return Utilities.formatDate(value,BARUCH_CONFIG.timezone,format);
+  return String(value||sh.getRange(row,col).getDisplayValue()||'');
+}
+function cycleDeadline_(start,tz,sched) {
+  const startDay=Utilities.formatDate(start,tz,'EEEE').toUpperCase();
+  const diff=(BARUCH_DAYS.indexOf(sched.deadlineDay)-BARUCH_DAYS.indexOf(startDay)+7)%7;
+  const base=Utilities.parseDate(Utilities.formatDate(start,tz,'yyyy-MM-dd')+' '+sched.deadlineTime,tz,'yyyy-MM-dd HH:mm');
+  return Utilities.formatDate(new Date(base.getTime()+diff*86400000),tz,'yyyy-MM-dd HH:mm');
+}
+function ensureWeeklyCycle_(ss,now,sched) {
+  const tz=BARUCH_CONFIG.timezone, week=cycleId_(now,tz), s=sched||parseWeeklySchedule_();
   const sh=ensureSheet_(BARUCH_SHEETS.cycles,['Week ID','Cycle start','Deadline','Cycle notice sent','Notice sent at','Status']);
   const found=findRow_(sh,1,week);
   if(found) return {row:found.row,week:week};
   const start=cycleStart_(now,tz);
-  sh.appendRow([week,Utilities.formatDate(start,tz,'yyyy-MM-dd'),cycleDeadline_(start,tz),'FALSE','','Open']);
+  sh.appendRow([week,Utilities.formatDate(start,tz,'yyyy-MM-dd'),cycleDeadline_(start,tz,s),'FALSE','','Open']);
   return {row:sh.getLastRow(),week:week};
 }
 function weeklyCompliance_(ss,now) {
-  const tz=BARUCH_CONFIG.timezone, cycle=ensureWeeklyCycle_(ss,now);
+  const sched=parseWeeklySchedule_(), cycle=ensureWeeklyCycle_(ss,now,sched);
   const sh=ss.getSheetByName(BARUCH_SHEETS.cycles);
-  const deadline=String(sh.getRange(cycle.row,3).getValue()||'');
+  const deadline=cycleCellText_(sh,cycle.row,3,'yyyy-MM-dd HH:mm');
   const noticeSent=String(sh.getRange(cycle.row,4).getValue()).toLowerCase()==='true';
   const submitted=new Set();
   rows_(BARUCH_SHEETS.submissions).forEach(x=>{
@@ -42,7 +84,9 @@ function weeklyCompliance_(ss,now) {
   const outstanding=unitStatuses.filter(x=>!x.submitted).map(x=>x.unit);
   let pastDeadline=false;
   try { pastDeadline=now.getTime()>Utilities.parseDate(deadline,BARUCH_CONFIG.timezone,'yyyy-MM-dd HH:mm').getTime(); } catch(e) {}
-  return {week:cycle.week,cycleStart:String(sh.getRange(cycle.row,2).getValue()||''),deadline:deadline,noticeSent:noticeSent,
+  return {week:cycle.week,cycleStart:cycleCellText_(sh,cycle.row,2,'yyyy-MM-dd'),deadline:deadline,noticeSent:noticeSent,
+    paused:sched.paused,schedule:{deadlineDay:sched.deadlineDay,deadlineTime:sched.deadlineTime,cycleNoticeTime:sched.cycleNoticeTime,
+      reminders:sched.reminders.map(r=>({day:r.day,time:r.time}))},
     expected:BARUCH_UNITS.length,submittedCount:BARUCH_UNITS.length-outstanding.length,outstandingCount:outstanding.length,
     overdueCount:pastDeadline?outstanding.length:0,overdue:pastDeadline?outstanding:[],unitStatuses:unitStatuses};
 }
@@ -59,7 +103,7 @@ function doPost(e) {
     const identity = verifyIdentity_(payload.idToken);
     if (!identity.ok) throw new Error('Sign in with an approved Google account to continue.');
     if(payload.action==='verifyAdmin') { if(!isAdmin_(identity.email)) throw new Error('This Google account is not on the SCM UI admin list.'); return json_({ok:true,result:{email:identity.email}}); }
-    const adminOnly = ['adminData','setupWorkspace','connectWeeklyForm','createRequest','updateRequest','deleteRequest','saveContacts','saveCommittee','deleteCommittee','saveReportLink','deleteReportLink','saveSettings','sendReminder','saveAdminNote'];
+    const adminOnly = ['adminData','setupWorkspace','connectWeeklyForm','createRequest','updateRequest','deleteRequest','saveContacts','saveCommittee','deleteCommittee','saveReportLink','deleteReportLink','saveSettings','setNotificationsPaused','sendReminder','saveAdminNote'];
     if (adminOnly.includes(payload.action) && !isAdmin_(identity.email)) throw new Error('This action is reserved for SCM UI administrators.');
     let result;
     switch (payload.action) {
@@ -77,6 +121,7 @@ function doPost(e) {
       case 'saveReportLink': result = saveReportLink_(payload.link || {}); break;
       case 'deleteReportLink': result = deleteRowById_(BARUCH_SHEETS.links, 1, payload.id); break;
       case 'saveSettings': result = saveSettings_(payload.settings || {}); break;
+      case 'setNotificationsPaused': result = setNotificationsPaused_(payload.paused===true); break;
       case 'sendReminder': result = sendRequestReminder_(payload.id); break;
       case 'saveAdminNote': result = saveAdminNote_(payload.id, payload.note || ''); break;
       default: throw new Error('Unknown action');
@@ -125,13 +170,18 @@ function rows_(sheetName) {
   return sh.getRange(2,1,sh.getLastRow()-1,sh.getLastColumn()).getValues().map((r,i)=>({row:i+2,values:r}));
 }
 function adminData_() {
-  const ss=spreadsheet_();
+  const ss=spreadsheet_(), settings=settingsObject_(), schedule=parseWeeklySchedule_(settings);
+  settings['Weekly deadline day']=schedule.deadlineDay;
+  settings['Weekly deadline time']=schedule.deadlineTime;
+  settings['Weekly reminder schedule']=schedule.reminders.map(x=>x.day+' '+x.time).join('; ');
+  settings['Cycle notice time']=schedule.cycleNoticeTime;
+  settings['Notifications paused']=schedule.paused?'TRUE':'FALSE';
   return {requests:rows_(BARUCH_SHEETS.requests).map(x=>({id:String(x.values[0]),type:x.values[1],unit:x.values[2],link:x.values[3],deadline:x.values[4],reminders:x.values[5],status:x.values[6],note:x.values[7]||'',email:x.values[10]||'',row:x.row})),
     submissions:rows_(BARUCH_SHEETS.submissions).map(x=>({timestamp:x.values[0],requestId:x.values[1],type:x.values[2],unit:x.values[3],name:x.values[4],email:x.values[5],link:x.values[6],status:x.values[7]})),
     contacts:rows_(BARUCH_SHEETS.contacts).map(x=>({unit:x.values[0],name:x.values[1],email:x.values[2],phone:x.values[3],active:String(x.values[4]).toLowerCase()==='true'})),
     committees:rows_(BARUCH_SHEETS.committees).map(x=>({id:String(x.values[0]),name:x.values[1],head:x.values[2],email:x.values[3],programme:x.values[4],frequency:x.values[5],start:x.values[6],end:x.values[7],status:x.values[8]})),
     links:rows_(BARUCH_SHEETS.links).map(x=>({id:String(x.values[0]),unit:x.values[1],type:x.values[2],url:x.values[3],owner:x.values[4],created:x.values[5]})),
-    settings:settingsObject_(),units:BARUCH_UNITS,
+    settings:settings,units:BARUCH_UNITS,
     cycles:rows_(BARUCH_SHEETS.cycles).map(x=>({week:String(x.values[0]),start:x.values[1],deadline:x.values[2],noticeSent:String(x.values[3]).toLowerCase()==='true',status:x.values[5]})),
     compliance:weeklyCompliance_(spreadsheet_(),new Date())};
 }
@@ -174,7 +224,42 @@ function saveContacts_(contacts) {
 }
 function saveCommittee_(c) { const sh=ensureSheet_(BARUCH_SHEETS.committees,['ID','Committee','Head name','Head email','Programme','Frequency','Start date','End date','Status']); if(!c.name) throw new Error('Committee name is required.'); const id=c.id||Utilities.getUuid(); const f=findRow_(sh,1,id); const row=[id,c.name,c.head||'',c.email||'',c.programme||'',c.frequency||'',c.start||'',c.end||'',c.status||'Active']; if(f) sh.getRange(f.row,1,1,row.length).setValues([row]); else sh.appendRow(row); if(c.email && c.link) sendMail_(c.email,`SCM UI committee report link — ${c.name}`,`Hello ${c.head||''},\n\n${c.programme||'Your committee'} report link: ${c.link}\n${c.deadline?'Deadline: '+c.deadline:''}`); return {id:id}; }
 function saveReportLink_(l) { const sh=ensureSheet_(BARUCH_SHEETS.links,['ID','Unit / Committee','Report type','Link','Owner email','Created']); if(!l.unit||!l.url) throw new Error('A unit or committee and report URL are required.'); const id=l.id||Utilities.getUuid(); const f=findRow_(sh,1,id); const row=[id,l.unit,l.type||'Report link',l.url,l.email||'',l.created||new Date()]; if(f) sh.getRange(f.row,1,1,row.length).setValues([row]); else sh.appendRow(row); return {id:id}; }
-function saveSettings_(settings) { const sh=ensureSheet_(BARUCH_SHEETS.settings,['Key','Value']); Object.keys(settings).forEach(key=>{const vals=sh.getLastRow()>1?sh.getRange(2,1,sh.getLastRow()-1,2).getValues():[];const idx=vals.findIndex(r=>String(r[0])===key);if(idx>=0) sh.getRange(idx+2,2).setValue(settings[key]);else sh.appendRow([key,settings[key]]);}); return settingsObject_(); }
+function saveSettings_(settings) {
+  const allowed=['Weekly deadline day','Weekly deadline time','Weekly reminder schedule','Cycle notice time','Notifications paused','Weekly form link','Weekly Drive folder','Baruch Drive folder','Google Docs template ID'];
+  const incoming={};
+  Object.keys(settings||{}).forEach(key=>{if(allowed.includes(key)) incoming[key]=settings[key];});
+  if(incoming['Weekly deadline day']!==undefined) incoming['Weekly deadline day']=normalizeDay_(incoming['Weekly deadline day'],'TUESDAY');
+  if(incoming['Weekly deadline time']!==undefined) incoming['Weekly deadline time']=normalizeTime_(incoming['Weekly deadline time'],'23:59');
+  if(incoming['Cycle notice time']!==undefined) incoming['Cycle notice time']=normalizeTime_(incoming['Cycle notice time'],'09:00');
+  if(incoming['Weekly reminder schedule']!==undefined) {
+    const entries=String(incoming['Weekly reminder schedule']).split(/[;\n]+/).map(x=>x.trim()).filter(Boolean);
+    if(!entries.length||entries.some(x=>{const p=x.split(/\s+/);return !normalizeDay_(p[0],'')||!normalizeTime_(p.slice(1).join(' '),'');})) throw new Error('Use DAY HH:MM for each reminder, separated by semicolons; for example THURSDAY 21:00; MONDAY 21:00.');
+    const parsed=parseWeeklySchedule_(Object.assign(settingsObject_(),incoming));
+    if(!parsed.reminders.length) throw new Error('Add at least one reminder as DAY HH:MM, for example THURSDAY 21:00; MONDAY 21:00.');
+    incoming['Weekly reminder schedule']=parsed.reminders.map(x=>x.day+' '+x.time).join('; ');
+    incoming['Weekly reminders']=parsed.reminders.map(x=>formatDayTime_(x.day,x.time)).join('; ');
+  }
+  if(incoming['Weekly deadline day']!==undefined||incoming['Weekly deadline time']!==undefined) {
+    const parsed=parseWeeklySchedule_(Object.assign(settingsObject_(),incoming));
+    incoming['Weekly deadline']=formatDayTime_(parsed.deadlineDay,parsed.deadlineTime);
+  }
+  const sh=ensureSheet_(BARUCH_SHEETS.settings,['Key','Value']);
+  Object.keys(incoming).forEach(key=>{
+    const vals=sh.getLastRow()>1?sh.getRange(2,1,sh.getLastRow()-1,2).getValues():[];
+    const idx=vals.findIndex(r=>String(r[0])===key);
+    if(idx>=0) sh.getRange(idx+2,2).setValue(incoming[key]); else sh.appendRow([key,incoming[key]]);
+  });
+  if(incoming['Weekly deadline day']!==undefined||incoming['Weekly deadline time']!==undefined) {
+    const sched=parseWeeklySchedule_(settingsObject_()), cycle=ensureWeeklyCycle_(spreadsheet_(),new Date(),sched), cs=spreadsheet_().getSheetByName(BARUCH_SHEETS.cycles);
+    const start=Utilities.parseDate(cycleCellText_(cs,cycle.row,2,'yyyy-MM-dd'),BARUCH_CONFIG.timezone,'yyyy-MM-dd');
+    cs.getRange(cycle.row,3).setValue(cycleDeadline_(start,BARUCH_CONFIG.timezone,sched));
+  }
+  return settingsObject_();
+}
+function setNotificationsPaused_(paused) {
+  saveSettings_({'Notifications paused':paused?'TRUE':'FALSE'});
+  return {paused:paused};
+}
 function sendMail_(to,subject,body) { MailApp.sendEmail({to:to,subject:subject,body:body,name:'SCM UI Baruch Reports'}); }
 function sendRequestReminder_(id) { const sh=spreadsheet_().getSheetByName(BARUCH_SHEETS.requests), f=sh&&findRow_(sh,1,id); if(!f) throw new Error('Request not found.'); const r=sh.getRange(f.row,1,1,sh.getLastColumn()).getValues()[0], unit=r[2]; const contacts=rows_(BARUCH_SHEETS.contacts).filter(x=>x.values[0]===unit&&String(x.values[4]).toLowerCase()==='true'); if(!contacts.length) throw new Error('No active contact email is listed for '+unit+'.'); contacts.forEach(c=>sendMail_(c.values[2],`Reminder: SCM UI ${r[1]} — ${unit}`,`A reminder to submit the ${r[1].toLowerCase()} for ${unit}.${r[4]?' Deadline: '+r[4]+'.':''}${r[3]?'\n\nReport link: '+r[3]:''}`)); return {sent:contacts.length}; }
 function saveAdminNote_(id,note) { const sh=spreadsheet_().getSheetByName(BARUCH_SHEETS.requests), f=sh&&findRow_(sh,1,id); if(!f) throw new Error('Request not found.'); sh.getRange(f.row,8).setValue(note); return true; }
@@ -266,7 +351,7 @@ function setupWorkspace_() {
   installReminderTrigger();
   const formId=weeklyFormId_();
   if(formId) { try { installWeeklyFormTrigger(); } catch (e) { /* invalid form ID is reported on connect */ } }
-  return {sheets:Object.values(BARUCH_SHEETS),reminderTrigger:'Hourly trigger installed',formTrigger:formId?'Weekly form trigger installed':'Skipped: connect the live weekly form in Settings',message:'Sheets are ready. Weekly and request reminders are active.'};
+  return {sheets:Object.values(BARUCH_SHEETS),reminderTrigger:'Five-minute trigger installed',formTrigger:formId?'Weekly form trigger installed':'Skipped: connect the live weekly form in Settings',message:'Sheets are ready. Weekly and request reminders follow the configured schedule and pause controls.'};
 }
 function installWeeklyFormTrigger() {
   const id=weeklyFormId_(); if(!id) throw new Error('Connect the weekly Google Form in Settings or set BARUCH_WEEKLY_FORM_ID in Apps Script properties first.');
@@ -293,26 +378,32 @@ function captureWeeklyFormResponse(e) {
   sh.appendRow([e.response.getTimestamp(),week,'Weekly report',unit,name,email,responseUrl,'Submitted']);
   ensureSheet_(BARUCH_SHEETS.links,['ID','Unit / Committee','Report type','Link','Owner email','Created']).appendRow([Utilities.getUuid(),unit,'Weekly report',responseUrl,email,new Date()]);
 }
-/** Run hourly via a time-driven trigger; messages only go to complete, active contacts. */
+/** Run every five minutes; each configured weekly slot is idempotent and submission-aware. */
 function sendScheduledReminders() {
   const ss=SpreadsheetApp.openById(PropertiesService.getScriptProperties().getProperty('BARUCH_SPREADSHEET_ID'));
   const now=new Date(), day=Utilities.formatDate(now,BARUCH_CONFIG.timezone,'EEEE').toUpperCase();
-  const hour=Number(Utilities.formatDate(now,BARUCH_CONFIG.timezone,'H'));
-  ensureWeeklyCycle_(ss,now);
-  sendCycleStartNotices_(ss,now,day,hour);
-  if(hour===21 && BARUCH_CONFIG.weeklyReminderDays.includes(day)) sendWeeklyReminders_(ss,now,day);
+  const schedule=parseWeeklySchedule_(settingsObject_());
+  ensureWeeklyCycle_(ss,now,schedule);
+  if(!schedule.paused) {
+    sendCycleStartNotices_(ss,now,day,schedule);
+    schedule.reminders.filter(r=>r.day===day&&isScheduledTimeDue_(now,r.time)).forEach(r=>sendWeeklyReminders_(ss,now,r));
+  }
+  // One-time request reminders remain independent of the weekly-season pause.
   sendDueRequestReminders_(ss,now);
 }
-/** Notify the 14 unit heads/assistants when a new Wednesday-Tuesday reporting cycle begins. */
-function sendCycleStartNotices_(ss,now,day,hour) {
-  if(day!==BARUCH_CONFIG.cycleStartDay) return;
-  const settings=settingsObject_();
-  const noticeHour=Number(String(settings['Cycle notice time']||BARUCH_CONFIG.cycleNoticeHour+':00').split(':')[0]);
-  if(hour!==(isNaN(noticeHour)?BARUCH_CONFIG.cycleNoticeHour:noticeHour)) return;
-  const cycle=ensureWeeklyCycle_(ss,now);
+function isScheduledTimeDue_(now,time) {
+  const actual=Number(Utilities.formatDate(now,BARUCH_CONFIG.timezone,'H'))*60+Number(Utilities.formatDate(now,BARUCH_CONFIG.timezone,'m'));
+  const target=Number(time.split(':')[0])*60+Number(time.split(':')[1]);
+  // Apps Script time triggers can be delayed; allow the five-minute execution slot.
+  return actual>=target && actual<target+5;
+}
+/** Notify the 14 unit heads/assistants once when a new Wednesday-Tuesday reporting cycle begins. */
+function sendCycleStartNotices_(ss,now,day,schedule) {
+  if(day!==BARUCH_CONFIG.cycleStartDay || !isScheduledTimeDue_(now,schedule.cycleNoticeTime)) return;
+  const settings=settingsObject_(), cycle=ensureWeeklyCycle_(ss,now);
   const sh=ss.getSheetByName(BARUCH_SHEETS.cycles), log=ss.getSheetByName(BARUCH_SHEETS.log);
   if(String(sh.getRange(cycle.row,4).getValue()).toLowerCase()==='true') return;
-  const deadline=String(sh.getRange(cycle.row,3).getValue()||''), formLink=settings['Weekly form link']||'';
+  const deadline=cycleCellText_(sh,cycle.row,3,'yyyy-MM-dd HH:mm'), formLink=settings['Weekly form link']||'';
   const targets=rows_(BARUCH_SHEETS.contacts).filter(x=>
     BARUCH_UNITS.includes(String(x.values[0]||'').trim()) &&
     String(x.values[4]).toLowerCase()==='true' &&
@@ -327,7 +418,7 @@ function sendCycleStartNotices_(ss,now,day,hour) {
   sh.getRange(cycle.row,5).setValue(now);
   return {week:cycle.week,sent:targets.length};
 }
-function sendWeeklyReminders_(ss,now,day) {
+function sendWeeklyReminders_(ss,now,reminder) {
   const contacts=ss.getSheetByName(BARUCH_SHEETS.contacts), submissions=ss.getSheetByName(BARUCH_SHEETS.submissions);
   if(!contacts || contacts.getLastRow()<2) return;
   const weekId=cycleId_(now,BARUCH_CONFIG.timezone);
@@ -341,16 +432,20 @@ function sendWeeklyReminders_(ss,now,day) {
   const settings=settingsObject_(), formLink=settings['Weekly form link']||'';
   const cycleSh=ss.getSheetByName(BARUCH_SHEETS.cycles);
   const cycleRow=findRow_(cycleSh,1,weekId);
-  const deadline=cycleRow?String(cycleSh.getRange(cycleRow.row,3).getValue()||'Tuesday 11:59 PM'):'Tuesday 11:59 PM';
-  const log=ss.getSheetByName(BARUCH_SHEETS.log);
+  const deadline=cycleRow?cycleCellText_(cycleSh,cycleRow.row,3,'yyyy-MM-dd HH:mm'):'Tuesday 23:59';
+  const log=ss.getSheetByName(BARUCH_SHEETS.log), label=`Weekly reminder (${reminder.day} ${reminder.time})`;
+  const alreadySent=new Set();
+  if(log&&log.getLastRow()>1) log.getRange(2,1,log.getLastRow()-1,5).getValues().forEach(x=>{
+    if(String(x[2])===label&&String(x[3])===weekId&&String(x[4])==='Sent') alreadySent.add(String(x[1]).toLowerCase());
+  });
   contacts.getRange(2,1,contacts.getLastRow()-1,5).getValues().forEach(r=>{
     const [unit,name,email,,active]=r;
     const unitName=String(unit||'').trim();
     const emailValue=String(email||'').trim().toLowerCase();
     if(!BARUCH_UNITS.includes(unitName) || String(active).toLowerCase()!=='true' || !emailValue || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailValue)) return;
-    if(sent.has(emailValue) || sent.has(unitName.toLowerCase())) return;
+    if(sent.has(emailValue) || sent.has(unitName.toLowerCase()) || alreadySent.has(emailValue)) return;
     sendMail_(emailValue,`SCM UI weekly report reminder - ${unitName}`,`Hello ${name || 'Unit Head'},\n\nA gentle reminder to submit your ${unitName} weekly report by ${deadline} (Africa/Lagos).${formLink?'\n\nReport form: '+formLink:''}\n\nSCM UI Administration`);
-    if(log) log.appendRow([now,emailValue,`Weekly reminder (${day})`,weekId,'Sent']);
+    if(log) log.appendRow([now,emailValue,label,weekId,'Sent']);
   });
 }
 function sendDueRequestReminders_(ss,now) {
@@ -371,7 +466,7 @@ function sendDueRequestReminders_(ss,now) {
 }
 function installReminderTrigger() {
   ScriptApp.getProjectTriggers().filter(t=>t.getHandlerFunction()==='sendScheduledReminders').forEach(t=>ScriptApp.deleteTrigger(t));
-  ScriptApp.newTrigger('sendScheduledReminders').timeBased().everyHours(1).create();
+  ScriptApp.newTrigger('sendScheduledReminders').timeBased().everyMinutes(5).create();
 }
 /** Run once from Apps Script while signed in to SCM UI's Google account. */
 function createWeeklyUnitReportForm() {
