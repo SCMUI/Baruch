@@ -209,6 +209,8 @@ function oneTimeReportsRoot_() {
 /** Run once from Apps Script after the Baruch Drive parent URL is configured. */
 function initializeOneTimeReportsFolder() {
   const folder=oneTimeReportsRoot_();
+  // Exercise the required write access during setup so later report-folder creation won't fail unexpectedly.
+  folder.setName(folder.getName());
   saveSettings_({'One time reports folder':folder.getUrl()});
   return {id:folder.getId(),url:folder.getUrl()};
 }
