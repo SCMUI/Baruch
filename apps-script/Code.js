@@ -200,9 +200,7 @@ function oneTimeReportsRoot_() {
   const settings=settingsObject_(), props=PropertiesService.getScriptProperties();
   const parentId=props.getProperty('BARUCH_DRIVE_FOLDER_ID')||driveFolderId_(settings['Baruch Drive folder']);
   if(!parentId) throw new Error('Configure the SCM UI Baruch Drive folder URL in Admin > Settings before creating one-time report folders.');
-  let parent;
-  try { parent=DriveApp.getFolderById(parentId); }
-  catch(e) { throw new Error('The configured Baruch Drive folder is unavailable to the SCM UI account. Check Admin > Settings.'); }
+  const parent=DriveApp.getFolderById(parentId);
   const matches=parent.getFoldersByName('One time reports');
   return matches.hasNext()?matches.next():parent.createFolder('One time reports');
 }
