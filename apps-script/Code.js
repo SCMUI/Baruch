@@ -214,6 +214,15 @@ function initializeOneTimeReportsFolder() {
   saveSettings_({'One time reports folder':folder.getUrl()});
   return {id:folder.getId(),url:folder.getUrl()};
 }
+/** Run once in the Apps Script editor to authorize Drive writes and external token verification. */
+function authorizeBaruchIntegrations() {
+  const folder=oneTimeReportsRoot_();
+  folder.setName(folder.getName());
+  const response=UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo?id_token=invalid',{muteHttpExceptions:true});
+  const result={driveFolder:folder.getUrl(),externalRequestStatus:response.getResponseCode()};
+  Logger.log(JSON.stringify(result));
+  return result;
+}
 function createOneTimeReportFolder_(reportName,folderId) {
   const parent=oneTimeReportsRoot_();
   if(folderId) {
