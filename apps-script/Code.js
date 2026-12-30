@@ -103,7 +103,7 @@ function doPost(e) {
     const identity = verifyIdentity_(payload.idToken);
     if (!identity.ok) throw new Error('Sign in with an approved Google account to continue.');
     if(payload.action==='verifyAdmin') { if(!isAdmin_(identity.email)) throw new Error('This Google account is not on the SCM UI admin list.'); return json_({ok:true,result:{email:identity.email}}); }
-    const adminOnly = ['adminData','setupWorkspace','connectWeeklyForm','createRequest','updateRequest','deleteRequest','saveContacts','saveCommittee','deleteCommittee','saveReportLink','deleteReportLink','saveSettings','setNotificationsPaused','sendReminder','saveAdminNote'];
+    const adminOnly = ['adminData','setupWorkspace','connectWeeklyForm','createRequest','updateRequest','deleteRequest','saveContacts','saveCommittee','deleteCommittee','archiveReport','saveReportLink','deleteReportLink','saveSettings','setNotificationsPaused','sendReminder','saveAdminNote'];
     if (adminOnly.includes(payload.action) && !isAdmin_(identity.email)) throw new Error('This action is reserved for SCM UI administrators.');
     let result;
     switch (payload.action) {
@@ -118,6 +118,7 @@ function doPost(e) {
       case 'saveContacts': result = saveContacts_(payload.contacts || []); break;
       case 'saveCommittee': result = saveCommittee_(payload.committee || {}); break;
       case 'deleteCommittee': result = deleteRowById_(BARUCH_SHEETS.committees, 1, payload.id); break;
+      case 'archiveReport': result = archiveReport_(payload); break;
       case 'saveReportLink': result = saveReportLink_(payload.link || {}); break;
       case 'deleteReportLink': result = deleteRowById_(BARUCH_SHEETS.links, 1, payload.id); break;
       case 'saveSettings': result = saveSettings_(payload.settings || {}); break;
@@ -181,7 +182,7 @@ function adminData_() {
   return {requests:rows_(BARUCH_SHEETS.requests).map(x=>{const recipientText=String(x.values[10]||'');return{id:String(x.values[0]),type:x.values[1],unit:x.values[2],link:x.values[3],deadline:x.values[4],reminders:x.values[5],status:x.values[6],note:x.values[7]||'',email:recipientText,recipientEmails:recipientText.split(/[,;]+/).map(s=>s.trim()).filter(Boolean),reportName:x.values[11]||'',folderUrl:x.values[13]||'',row:x.row};}),
     submissions:rows_(BARUCH_SHEETS.submissions).map(x=>({timestamp:x.values[0],requestId:x.values[1],type:x.values[2],unit:x.values[3],name:x.values[4],email:x.values[5],link:x.values[6],status:x.values[7]})),
     contacts:rows_(BARUCH_SHEETS.contacts).map(x=>({unit:x.values[0],name:x.values[1],email:x.values[2],phone:x.values[3],active:String(x.values[4]).toLowerCase()==='true'})),
-    committees:rows_(BARUCH_SHEETS.committees).map(x=>({id:String(x.values[0]),name:x.values[1],head:x.values[2],email:x.values[3],programme:x.values[4],frequency:x.values[5],start:x.values[6],end:x.values[7],status:x.values[8]})),
+    committees:rows_(BARUCH_SHEETS.committees).map(x=>({id:String(x.values[0]),name:x.values[1],head:x.values[2],email:x.values[3],programme:x.values[4],frequency:x.values[5],start:x.values[6],end:x.values[7],status:x.values[8],link:x.values[9]||'',reminders:x.values[10]||'',archiveUrl:x.values[11]||'',folderUrl:x.values[9]||''})),
     links:rows_(BARUCH_SHEETS.links).map(x=>({id:String(x.values[0]),unit:x.values[1],type:x.values[2],url:x.values[3],owner:x.values[4],created:x.values[5]})),
     settings:settings,units:BARUCH_UNITS,
     cycles:rows_(BARUCH_SHEETS.cycles).map(x=>({week:String(x.values[0]),start:x.values[1],deadline:x.values[2],noticeSent:String(x.values[3]).toLowerCase()==='true',status:x.values[5]})),
@@ -288,7 +289,34 @@ function saveContacts_(contacts) {
   });
   return {saved:contacts.length};
 }
-function saveCommittee_(c) { const sh=ensureSheet_(BARUCH_SHEETS.committees,['ID','Committee','Head name','Head email','Programme','Frequency','Start date','End date','Status']); if(!c.name) throw new Error('Committee name is required.'); let email=String(c.email||'').trim().toLowerCase(); let head=String(c.head||'').trim(); if(email&&!head) { const contact=rows_(BARUCH_SHEETS.contacts).find(x=>String(x.values[2]||'').trim().toLowerCase()===email); if(contact) head=String(contact.values[1]||'').trim(); } if(!email) throw new Error('Select an executive email for the committee report recipient.'); if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Select a valid executive email.'); const id=c.id||Utilities.getUuid(); const f=findRow_(sh,1,id); const row=[id,c.name,head,email,c.programme||'',c.frequency||'',c.start||'',c.end||'',c.status||'Active']; if(f) sh.getRange(f.row,1,1,row.length).setValues([row]); else sh.appendRow(row); if(c.link) sendMail_(email,`SCM UI committee report link — ${c.name}`,`Hello ${head||'Committee head'},\n\n${c.programme||'Your committee'} report link: ${c.link}\n${c.deadline?'Deadline: '+c.deadline:''}`); return {id:id}; }
+function saveCommittee_(c) {
+  const sh=ensureSheet_(BARUCH_SHEETS.committees,['ID','Committee','Head name','Head email','Programme','Reminder frequency','Start date','End date','Status','Progress folder link','Reminder schedule','Archive folder link']);
+  if(!c.name) throw new Error('Committee name is required.');
+  let email=String(c.email||'').trim().toLowerCase(), head=String(c.head||'').trim();
+  if(email&&!head) { const contact=rows_(BARUCH_SHEETS.contacts).find(x=>String(x.values[2]||'').trim().toLowerCase()===email); if(contact) head=String(contact.values[1]||'').trim(); }
+  if(!email||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Select a valid executive email for the committee head.');
+  const status=String(c.status||'Active'), reminders=String(c.reminders||'').trim();
+  const id=c.id||Utilities.getUuid(), f=findRow_(sh,1,id);
+  const row=[id,c.name,head,email,c.programme||'',c.frequency||'Weekly',c.start||'',c.end||'',status,c.link||'',reminders,c.archiveUrl||''];
+  if(f) sh.getRange(f.row,1,1,row.length).setValues([row]); else sh.appendRow(row);
+  if(c.link&&status==='Active') sendMail_(email,`SCM UI committee progress reminder - ${c.name}`,`Hello ${head||'Committee head'},\n\nPlease update the ${c.name} progress report in the committee Drive folder:${c.link?'\n'+c.link:''}${reminders?'\n\nScheduled reminders: '+reminders:''}\n\nSCM UI Administration`);
+  return {id:id};
+}
+function archiveReport_(p) {
+  const type=String(p.type||'').trim(), name=String(p.name||'').trim(), link=String(p.link||'').trim(), archiveLink=String(p.archiveLink||'').trim();
+  if(!type||!name||!link||!archiveLink) throw new Error('Type, name, progress/report link, and archive folder link are required.');
+  const links=ensureSheet_(BARUCH_SHEETS.links,['ID','Unit / Committee','Report type','Link','Owner email','Created']);
+  links.appendRow([Utilities.getUuid(),name,type+' archive',link,String(p.email||''),new Date()]);
+  if(type==='Committee') {
+    const sh=spreadsheet_().getSheetByName(BARUCH_SHEETS.committees), f=sh&&findRow_(sh,1,p.id);
+    if(f) { sh.getRange(f.row,9).setValue('Ended'); sh.getRange(f.row,12).setValue(archiveLink); }
+  }
+  if(type==='One-time report') {
+    const sh=spreadsheet_().getSheetByName(BARUCH_SHEETS.requests), f=sh&&findRow_(sh,1,p.id);
+    if(f) { sh.getRange(f.row,7).setValue('Archived'); sh.getRange(f.row,13).setValue(driveFolderId_(archiveLink)); sh.getRange(f.row,14).setValue(archiveLink); }
+  }
+  return {archived:true,type:type,name:name,archiveLink:archiveLink};
+}
 function saveReportLink_(l) { const sh=ensureSheet_(BARUCH_SHEETS.links,['ID','Unit / Committee','Report type','Link','Owner email','Created']); if(!l.unit||!l.url) throw new Error('A unit or committee and report URL are required.'); const id=l.id||Utilities.getUuid(); const f=findRow_(sh,1,id); const row=[id,l.unit,l.type||'Report link',l.url,l.email||'',l.created||new Date()]; if(f) sh.getRange(f.row,1,1,row.length).setValues([row]); else sh.appendRow(row); return {id:id}; }
 function saveSettings_(settings) {
   const allowed=['Weekly deadline day','Weekly deadline time','Weekly reminder schedule','Cycle notice time','Notifications paused','Weekly form link','Weekly Drive folder','Baruch Drive folder','One time reports folder','Google Docs template ID'];
@@ -383,7 +411,7 @@ function setupBaruchSheets() {
   const ss = SpreadsheetApp.openById(id);
   Object.entries(BARUCH_SHEETS).forEach(([key,name])=>{
     let sh=ss.getSheetByName(name); if(!sh) sh=ss.insertSheet(name);
-    const headers={settings:['Key','Value'],contacts:['Unit','Name','Email','Phone','Active'],requests:requestHeaders_(),submissions:['Timestamp','Request ID','Report type','Unit / Committee','Submitter name','Submitter email','Report link','Status'],committees:['ID','Committee','Head name','Head email','Programme','Frequency','Start date','End date','Status'],links:['ID','Unit / Committee','Report type','Link','Owner email','Created'],log:['Timestamp','Recipient','Message type','Request ID','Result'],cycles:['Week ID','Cycle start','Deadline','Cycle notice sent','Notice sent at','Status']};
+    const headers={settings:['Key','Value'],contacts:['Unit','Name','Email','Phone','Active'],requests:requestHeaders_(),submissions:['Timestamp','Request ID','Report type','Unit / Committee','Submitter name','Submitter email','Report link','Status'],committees:['ID','Committee','Head name','Head email','Programme','Reminder frequency','Start date','End date','Status','Progress folder link','Reminder schedule','Archive folder link'],links:['ID','Unit / Committee','Report type','Link','Owner email','Created'],log:['Timestamp','Recipient','Message type','Request ID','Result'],cycles:['Week ID','Cycle start','Deadline','Cycle notice sent','Notice sent at','Status']};
     ensureSheet_(name,headers[key]);
   });
   const settings=ss.getSheetByName(BARUCH_SHEETS.settings);
@@ -535,6 +563,23 @@ function sendDueRequestReminders_(ss,now) {
   if(!sh||sh.getLastRow()<2||!contacts||contacts.getLastRow()<2) return;
   const tz=BARUCH_CONFIG.timezone, nowMinute=Number(Utilities.formatDate(now,tz,'m'));
   const bucket=Utilities.formatDate(now,tz,'yyyy-MM-dd HH')+':'+String(Math.floor(nowMinute/5)*5).padStart(2,'0');
+  const committeeSh=ss.getSheetByName(BARUCH_SHEETS.committees);
+  if(committeeSh&&committeeSh.getLastRow()>1) {
+    committeeSh.getRange(2,1,committeeSh.getLastRow()-1,12).getValues().forEach(r=>{
+      if(String(r[8]).toLowerCase()!=='active') return;
+      const start=reminderDate_(r[6]), end=reminderDate_(r[7]);
+      if(start&&now.getTime()<start.getTime()) return;
+      if(end&&now.getTime()>end.getTime()) return;
+      let reminders=[]; try { reminders=JSON.parse(r[10]||'[]'); } catch(e) { reminders=String(r[10]||'').split(/[,;]+/).map(x=>x.trim()).filter(Boolean); }
+      const due=reminders.some(x=>{const d=reminderDate_(x),delta=d?now.getTime()-d.getTime():-1;return delta>=0&&delta<10*60*1000;});
+      if(!due||!r[3]||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(r[3]))) return;
+      const key='Committee '+String(r[0])+' '+bucket;
+      const already=log&&log.getLastRow()>1&&log.getRange(2,1,log.getLastRow()-1,5).getValues().some(x=>String(x[3])===key);
+      if(already) return;
+      sendMail_(String(r[3]),`SCM UI committee progress reminder - ${r[1]}`,`Hello ${r[2]||'Committee head'},\n\nPlease update the ${r[1]} progress report in the shared Drive folder.${r[9]?'\n\nProgress folder: '+r[9]:''}\n\nSCM UI Administration`);
+      if(log) log.appendRow([now,String(r[3]),'Committee progress reminder',key,'Sent']);
+    });
+  }
   sh.getRange(2,1,sh.getLastRow()-1,Math.min(sh.getLastColumn(),10)).getValues().forEach(r=>{
     if(String(r[6]).toLowerCase()==='closed') return;
     let dates=[]; try { dates=JSON.parse(r[5]||'[]'); } catch(e) { dates=String(r[5]||'').split(','); }
