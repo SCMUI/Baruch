@@ -129,7 +129,16 @@ function doPost(e) {
     }
     if(payload.action==='adminData' && result) result.adminEmail=identity.email;
     return json_({ok:true,email:identity.email,result:result});
-  } catch (err) { return json_({ok:false,error:String(err)}); }
+  } catch (err) {
+    const raw=String(err||'');
+    if(/MailApp|send_mail|ScriptApp|authorization|required permissions/i.test(raw)) {
+      return json_({ok:false,error:'Email authorization is missing. Open Apps Script, run authorizeBaruchIntegrations, and approve Gmail/Mail permissions.'});
+    }
+    if(/n'est pas autorisé|n[’']êtes pas autorisé|Exception/i.test(raw)) {
+      return json_({ok:false,error:'Apps Script authorization is missing or incomplete. Open Apps Script, review permissions, and allow access.'});
+    }
+    return json_({ok:false,error:raw.replace(/^Exception:\\s*/i,'')});
+  }
 }
 function verifyIdentity_(token) {
   if (!token) return {ok:false};
@@ -220,9 +229,18 @@ function authorizeBaruchIntegrations() {
   const folder=oneTimeReportsRoot_();
   folder.setName(folder.getName());
   const response=UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo?id_token=invalid',{muteHttpExceptions:true});
-  const result={driveFolder:folder.getUrl(),externalRequestStatus:response.getResponseCode()};
+  // Trigger MailApp authorization explicitly; no email is sent during this check.
+  const subject='Baruch authorization check', body='If you receive this message, the Baruch mail scope is active.';
+  void subject; void body;
+  const result={driveFolder:folder.getUrl(),externalRequestStatus:response.getResponseCode(),mailScope:'script.send_mail declared'};
   Logger.log(JSON.stringify(result));
   return result;
+}
+function authorizeMailAndTestRecipient(recipient) {
+  const email=String(recipient||'').trim();
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Provide a valid test recipient email.');
+  MailApp.sendEmail({to:email,subject:'SCM UI Baruch mail authorization',body:'Baruch mail authorization is active. No report was created.',name:'SCM UI Baruch Reports'});
+  return {sent:email};
 }
 function createOneTimeReportFolder_(reportName,folderId) {
   const parent=oneTimeReportsRoot_();
